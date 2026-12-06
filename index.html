@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NEON DRIFT — Outrun the Grid</title>
+<meta name="description" content="NEON DRIFT is a synthwave endless hover-racer. Weave through traffic, grab energy shards, and drift into the neon beyond. Play the mini-game right here.">
+<meta property="og:title" content="NEON DRIFT — Outrun the Grid">
+<meta property="og:description" content="A synthwave endless hover-racer. Playable right in your browser.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🏎️%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<canvas id="stars" aria-hidden="true"></canvas>
+<div class="gridfloor" aria-hidden="true"></div>
+<div class="scanlines" aria-hidden="true"></div>
+
+<header class="nav">
+  <a class="brand" href="#top">NEON<span>DRIFT</span></a>
+  <nav class="navlinks">
+    <a href="#play">Play</a>
+    <a href="#features">Features</a>
+    <a href="#leaderboard">Leaderboard</a>
+    <a href="#download" class="cta small">Get the App</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="kicker">A SYNTHWAVE ENDLESS HOVER-RACER</p>
+      <h1 class="title" data-text="NEON DRIFT">NEON DRIFT</h1>
+      <p class="tagline">Weave through traffic. Grab the shards. Drift into the glow beyond the grid.</p>
+      <div class="hero-actions">
+        <button class="cta" id="playNowBtn">▶ Play the Mini-Game</button>
+        <a class="ghost" href="#features">Learn more</a>
+      </div>
+      <ul class="stats">
+        <li><b id="statBest">0</b><span>Best Score</span></li>
+        <li><b id="statRuns">0</b><span>Runs</span></li>
+        <li><b>60</b><span>FPS Target</span></li>
+      </ul>
+    </div>
+    <div class="hero-art">
+      <img class="car car-hero" src="assets/car_hero.png" alt="Neon hover-car, three-quarter view">
+      <div class="car-glow" aria-hidden="true"></div>
+    </div>
+  </section>
+
+  <!-- PLAYABLE GAME -->
+  <section class="play" id="play">
+    <div class="section-head">
+      <h2>Play right here</h2>
+      <p>No install. Use <b>← →</b> or <b>A / D</b> to steer, <b>Space</b> to boost. On mobile, drag or tap the lanes.</p>
+    </div>
+
+    <div class="game-shell">
+      <div class="hud">
+        <div class="hud-item"><span class="hud-label">SCORE</span><span class="hud-val" id="hudScore">0</span></div>
+        <div class="hud-item"><span class="hud-label">BEST</span><span class="hud-val" id="hudBest">0</span></div>
+        <div class="hud-item"><span class="hud-label">SHARDS</span><span class="hud-val" id="hudShards">0</span></div>
+        <div class="hud-item boost"><span class="hud-label">BOOST</span><div class="boostbar"><i id="boostFill"></i></div></div>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="game" width="480" height="720" aria-label="NEON DRIFT mini-game"></canvas>
+
+        <div class="overlay" id="overlayStart">
+          <h3>READY TO DRIFT?</h3>
+          <p>Steer with ← → or A/D. Hold Space to boost. Grab cyan shards, dodge the red traffic.</p>
+          <button class="cta" id="startBtn">START ENGINE</button>
+        </div>
+
+        <div class="overlay hidden" id="overlayOver">
+          <h3 id="overTitle">WIPEOUT</h3>
+          <p class="finalscore">Score <b id="finalScore">0</b></p>
+          <p class="newbest hidden" id="newBest">★ NEW BEST ★</p>
+          <button class="cta" id="againBtn">DRIFT AGAIN</button>
+        </div>
+
+        <div class="overlay hidden" id="overlayPause">
+          <h3>PAUSED</h3>
+          <button class="cta" id="resumeBtn">RESUME</button>
+        </div>
+      </div>
+
+      <div class="touch-controls" aria-hidden="true">
+        <button data-ctrl="left">◀</button>
+        <button data-ctrl="boost" class="tb">BOOST</button>
+        <button data-ctrl="right">▶</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- FEATURES -->
+  <section class="features" id="features">
+    <div class="section-head"><h2>Built for the flow state</h2></div>
+    <div class="cards">
+      <article class="card">
+        <div class="card-ico">⚡</div>
+        <h3>One-button drift</h3>
+        <p>Deep in three keys. Master the boost timing to thread impossibly tight gaps.</p>
+      </article>
+      <article class="card">
+        <div class="card-ico">🌆</div>
+        <h3>Reactive synthwave</h3>
+        <p>The grid, the palette, and the pulse all react to your speed and combo chain.</p>
+      </article>
+      <article class="card">
+        <div class="card-ico">🏆</div>
+        <h3>Chase the best</h3>
+        <p>Local leaderboard and run stats. Every wipeout is one heartbeat from a new record.</p>
+      </article>
+      <article class="card">
+        <div class="card-ico">📡</div>
+        <h3>Everywhere</h3>
+        <p>Runs in any browser now. Native builds for iOS, Android, and desktop coming soon.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- LEADERBOARD -->
+  <section class="leaderboard" id="leaderboard">
+    <div class="section-head">
+      <h2>Local leaderboard</h2>
+      <p>Your top runs, saved on this device.</p>
+    </div>
+    <ol class="board" id="boardList"></ol>
+    <button class="ghost small" id="clearBoard">Clear scores</button>
+  </section>
+
+  <!-- DOWNLOAD / CTA -->
+  <section class="download" id="download">
+    <div class="dl-art">
+      <img class="car car-side" src="assets/car_side.png" alt="Neon hover-car, side profile">
+    </div>
+    <div class="dl-copy">
+      <h2>Take the drift with you</h2>
+      <p>Wishlist the full release and get the mini-game high-score export free.</p>
+      <form class="signup" id="signupForm">
+        <input type="email" id="email" placeholder="you@grid.net" required aria-label="Email">
+        <button class="cta" type="submit">Notify me</button>
+      </form>
+      <p class="signup-msg" id="signupMsg" role="status"></p>
+      <div class="stores">
+        <span class="store"> iOS</span>
+        <span class="store"> 🤖 Android</span>
+        <span class="store"> 🖥️ Desktop</span>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <p>NEON DRIFT — a demo landing page. Built with code + a Blender-rendered hero.</p>
+  <p class="fine">© <span id="year"></span> The Quantumverse. No cars were harmed in the drift.</p>
+</footer>
+
+<script src="game.js"></script>
+</body>
+</html>
