@@ -1,390 +1,779 @@
-/* ============ NEON DRIFT — playable mini-game ============ */
+/* ==========================================================
+   NEON DRIFT — v2 "Overdrive"
+   Modern arcade hover-racer with:
+   - Procedural curved track with banking
+   - Boost/drift economy (near-miss = boost charge)
+   - Combo scoring system
+   - Screen shake, hit flash, speed blur
+   - Web Audio SFX (engine, boost, crash, pickup)
+   - Progressive difficulty
+   - Particle system with trails
+   ========================================================== */
 (() => {
-'use strict';
+  "use strict";
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const W = canvas.width, H = canvas.height;
+  // ---------- DOM refs ----------
+  const $ = (s) => document.querySelector(s);
+  const canvas = $("#game");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  const overlayStart = $("#overlayStart");
+  const overlayOver = $("#overlayOver");
+  const overlayPause = $("#overlayPause");
+  const finalScore = $("#finalScore");
+  const newBest = $("#newBest");
+  const statBest = $("#statBest");
+  const statRuns = $("#statRuns");
+  const boostFill = $("#boostFill");
+  const hudScore = $("#hudScore");
+  const hudBest = $("#hudBest");
+  const hudShards = $("#hudShards");
+  const comboDisplay = $("#comboDisplay");
+  const speedDisplay = $("#speedDisplay");
+  const startBtn = $("#startBtn");
+  const againBtn = $("#againBtn");
+  const resumeBtn = $("#resumeBtn");
+  const playNowBtn = $("#playNowBtn");
+  const boardList = $("#boardList");
+  const clearBoard = $("#clearBoard");
+  const signupForm = $("#signupForm");
+  const signupMsg = $("#signupMsg");
+  const emailInput = $("#email");
+  const starsCanvas = $("#stars");
+  const starsCtx = starsCanvas.getContext("2d");
+  const yearEl = $("#year");
 
-// ---- DOM refs ----
-const hudScore = document.getElementById('hudScore');
-const hudBest  = document.getElementById('hudBest');
-const hudShards= document.getElementById('hudShards');
-const boostFill= document.getElementById('boostFill');
-const overlayStart = document.getElementById('overlayStart');
-const overlayOver  = document.getElementById('overlayOver');
-const overlayPause = document.getElementById('overlayPause');
-const finalScore = document.getElementById('finalScore');
-const newBestEl  = document.getElementById('newBest');
-const statBest = document.getElementById('statBest');
-const statRuns = document.getElementById('statRuns');
+  // ---------- Audio engine ----------
+  const Audio = {
+    ctx: null,
+    master: null,
+    engineOsc: null,
+    engineGain: null,
+    enabled: true,
 
-// ---- persistent stats ----
-const store = {
-  get best(){ return +(localStorage.getItem('nd_best')||0); },
-  set best(v){ localStorage.setItem('nd_best', v); },
-  get runs(){ return +(localStorage.getItem('nd_runs')||0); },
-  bumpRuns(){ localStorage.setItem('nd_runs', this.runs+1); },
-  get board(){ try{ return JSON.parse(localStorage.getItem('nd_board')||'[]'); }catch(e){ return []; } },
-  addBoard(entry){
-    const b = this.board; b.push(entry);
-    b.sort((a,c)=>c.score-a.score);
-    localStorage.setItem('nd_board', JSON.stringify(b.slice(0,8)));
-  }
-};
+    init() {
+      if (this.ctx) return;
+      try {
+        this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.3;
+        this.master.connect(this.ctx.destination);
+      } catch (e) {
+        this.enabled = false;
+      }
+    },
 
-// ---- game state ----
-const LANES = 4;
-const laneX = i => (W/(LANES)) * (i+0.5);
-const state = {
-  running:false, paused:false, over:false,
-  t:0, score:0, shards:0, speed:5, boost:1, boosting:false,
-  player:{ lane:1, x:laneX(1), targetX:laneX(1), y:H-120, w:46, h:74, tilt:0 },
-  obstacles:[], pickups:[], particles:[],
-  spawnTimer:0, pickupTimer:0, gridOffset:0, shake:0,
-  lastTime:0
-};
+    resume() {
+      if (this.ctx && this.ctx.state === "suspended") this.ctx.resume();
+    },
 
-function reset(){
-  state.t=0; state.score=0; state.shards=0; state.speed=5; state.boost=1; state.boosting=false;
-  state.player.lane=1; state.player.x=laneX(1); state.player.targetX=laneX(1); state.player.tilt=0;
-  state.obstacles.length=0; state.pickups.length=0; state.particles.length=0;
-  state.spawnTimer=0; state.pickupTimer=0; state.gridOffset=0; state.shake=0;
-}
+    playTone(freq, duration, type = "sine", volume = 0.2) {
+      if (!this.enabled || !this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(volume, this.ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start();
+      osc.stop(this.ctx.currentTime + duration);
+    },
 
-// ---- input ----
-const keys = {};
-function steer(dir){
-  const p = state.player;
-  p.lane = Math.max(0, Math.min(LANES-1, p.lane + dir));
-  p.targetX = laneX(p.lane);
-  p.tilt = dir * 0.5;
-}
-window.addEventListener('keydown', e=>{
-  if(['ArrowLeft','ArrowRight','a','d','A','D',' ','Spacebar'].includes(e.key)) e.preventDefault();
-  if(e.repeat) return;
-  keys[e.key]=true;
-  if(!state.running) return;
-  if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A') steer(-1);
-  if(e.key==='ArrowRight'||e.key==='d'||e.key==='D') steer(1);
-  if(e.key===' '||e.key==='Spacebar') state.boosting=true;
-  if(e.key==='p'||e.key==='P'||e.key==='Escape') togglePause();
-});
-window.addEventListener('keyup', e=>{
-  keys[e.key]=false;
-  if(e.key===' '||e.key==='Spacebar') state.boosting=false;
-});
+    startEngine() {
+      if (!this.enabled || !this.ctx || this.engineOsc) return;
+      this.engineOsc = this.ctx.createOscillator();
+      this.engineGain = this.ctx.createGain();
+      this.engineOsc.type = "sawtooth";
+      this.engineOsc.frequency.value = 60;
+      this.engineGain.gain.value = 0.05;
+      this.engineOsc.connect(this.engineGain);
+      this.engineGain.connect(this.master);
+      this.engineOsc.start();
+    },
 
-// touch controls
-document.querySelectorAll('.touch-controls button').forEach(btn=>{
-  const c = btn.dataset.ctrl;
-  const press = e=>{ e.preventDefault();
-    if(!state.running) return;
-    if(c==='left') steer(-1);
-    if(c==='right') steer(1);
-    if(c==='boost') state.boosting=true;
+    updateEngine(speed) {
+      if (!this.engineOsc) return;
+      const freq = 60 + speed * 2;
+      this.engineOsc.frequency.setTargetAtTime(freq, this.ctx.currentTime, 0.1);
+    },
+
+    stopEngine() {
+      if (this.engineOsc) {
+        this.engineOsc.stop();
+        this.engineOsc = null;
+      }
+    },
+
+    boost() {
+      this.playTone(800, 0.15, "sine", 0.15);
+      setTimeout(() => this.playTone(1200, 0.1, "sine", 0.1), 50);
+    },
+
+    pickup() {
+      this.playTone(1400, 0.08, "sine", 0.12);
+    },
+
+    crash() {
+      this.playTone(80, 0.3, "sawtooth", 0.25);
+      setTimeout(() => this.playTone(60, 0.2, "square", 0.2), 50);
+    },
+
+    combo(n) {
+      const freq = 600 + n * 80;
+      this.playTone(freq, 0.06, "sine", 0.1);
+    }
   };
-  const release = e=>{ e.preventDefault(); if(c==='boost') state.boosting=false; };
-  btn.addEventListener('touchstart',press,{passive:false});
-  btn.addEventListener('touchend',release,{passive:false});
-  btn.addEventListener('mousedown',press);
-  btn.addEventListener('mouseup',release);
-});
-// swipe on canvas
-let touchStartX=null;
-canvas.addEventListener('touchstart',e=>{ touchStartX=e.touches[0].clientX; },{passive:true});
-canvas.addEventListener('touchend',e=>{
-  if(touchStartX===null||!state.running) return;
-  const dx = e.changedTouches[0].clientX - touchStartX;
-  if(Math.abs(dx)>24) steer(dx>0?1:-1);
-  touchStartX=null;
-},{passive:true});
 
-// ---- spawning ----
-function spawnObstacle(){
-  const lane = Math.floor(Math.random()*LANES);
-  // avoid impossible walls: don't fill all lanes at once near same y
-  state.obstacles.push({ lane, x:laneX(lane), y:-90, w:52, h:80, hit:false, hue: 340+Math.random()*30 });
-}
-function spawnPickup(){
-  const lane = Math.floor(Math.random()*LANES);
-  state.pickups.push({ lane, x:laneX(lane), y:-40, r:13, spin:0 });
-}
-function burst(x,y,color,n=14){
-  for(let i=0;i<n;i++){
-    const a=Math.random()*Math.PI*2, s=1+Math.random()*4;
-    state.particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:1,color});
-  }
-}
+  // ---------- Persistence ----------
+  const store = {
+    get(k, d) {
+      try {
+        const v = localStorage.getItem(k);
+        return v === null ? d : JSON.parse(v);
+      } catch (e) {
+        return d;
+      }
+    },
+    set(k, v) {
+      try {
+        localStorage.setItem(k, JSON.stringify(v));
+      } catch (e) {}
+    }
+  };
 
-// ---- update ----
-function update(dt){
-  state.t += dt;
-  const p = state.player;
+  // ---------- Starfield ----------
+  const starfield = {
+    stars: [],
+    init() {
+      this.resize();
+      window.addEventListener("resize", () => this.resize());
+      for (let i = 0; i < 120; i++) {
+        this.stars.push({
+          x: Math.random(),
+          y: Math.random(),
+          r: Math.random() * 1.5 + 0.5,
+          a: Math.random() * 0.5 + 0.3,
+          speed: Math.random() * 0.0002 + 0.0001
+        });
+      }
+    },
+    resize() {
+      starsCanvas.width = window.innerWidth;
+      starsCanvas.height = window.innerHeight;
+    },
+    draw() {
+      starsCtx.clearRect(0, 0, starsCanvas.width, starsCanvas.height);
+      for (const s of this.stars) {
+        s.y += s.speed;
+        if (s.y > 1) s.y = 0;
+        starsCtx.fillStyle = `rgba(180, 200, 255, ${s.a})`;
+        starsCtx.beginPath();
+        starsCtx.arc(s.x * starsCanvas.width, s.y * starsCanvas.height, s.r, 0, Math.PI * 2);
+        starsCtx.fill();
+      }
+    }
+  };
 
-  // boost / speed
-  const wantBoost = state.boosting && state.boost>0;
-  if(wantBoost){ state.boost = Math.max(0, state.boost - dt*0.5); }
-  else { state.boost = Math.min(1, state.boost + dt*0.22); }
-  state.boosting = wantBoost;
-  const mult = wantBoost ? 1.9 : 1;
-  state.speed = (5 + state.t*0.12) * mult; // ramps over time
-  state.gridOffset = (state.gridOffset + state.speed* mult * dt*60) % 60;
-
-  // score
-  state.score += dt * 60 * mult * (1 + state.shards*0.02);
-
-  // smooth lane movement + tilt recovery
-  p.x += (p.targetX - p.x) * Math.min(1, dt*14);
-  p.tilt += (0 - p.tilt) * Math.min(1, dt*8);
-
-  // spawn timers
-  state.spawnTimer -= dt;
-  if(state.spawnTimer<=0){ spawnObstacle(); state.spawnTimer = Math.max(0.32, 0.85 - state.t*0.01); }
-  state.pickupTimer -= dt;
-  if(state.pickupTimer<=0){ spawnPickup(); state.pickupTimer = 1.1 + Math.random()*1.2; }
-
-  const move = state.speed * dt * 60;
-
-  // obstacles
-  for(let i=state.obstacles.length-1;i>=0;i--){
-    const o=state.obstacles[i];
-    o.y += move;
-    if(o.y > H+100){ state.obstacles.splice(i,1); continue; }
-    // collision (AABB-ish)
-    if(!o.hit && Math.abs(o.x-p.x)<(o.w+p.w)/2-8 && Math.abs(o.y-p.y)<(o.h+p.h)/2-10){
-      o.hit=true; crash(); return;
+  // ---------- Particle system ----------
+  class Particle {
+    constructor(x, y, vx, vy, life, color, size) {
+      this.x = x;
+      this.y = y;
+      this.vx = vx;
+      this.vy = vy;
+      this.life = life;
+      this.maxLife = life;
+      this.color = color;
+      this.size = size;
+    }
+    update() {
+      this.x += this.vx;
+      this.y += this.vy;
+      this.vy += 0.15;
+      this.life--;
+    }
+    draw(ctx) {
+      const a = this.life / this.maxLife;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size * a, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
     }
   }
-  // pickups
-  for(let i=state.pickups.length-1;i>=0;i--){
-    const k=state.pickups[i];
-    k.y += move; k.spin += dt*6;
-    if(k.y > H+40){ state.pickups.splice(i,1); continue; }
-    if(Math.abs(k.x-p.x)<(k.r+p.w/2) && Math.abs(k.y-p.y)<(k.r+p.h/2)){
-      state.shards++; state.score += 50; burst(k.x,k.y,'#00f0ff',10);
-      state.pickups.splice(i,1);
+
+  // ---------- Game state ----------
+  const game = {
+    running: false,
+    paused: false,
+    over: false,
+    frame: 0,
+    score: 0,
+    shards: 0,
+    combo: 0,
+    comboTimer: 0,
+    boost: 0,
+    boosting: false,
+    boostTimer: 0,
+    speed: 0,
+    maxSpeed: 18,
+    targetSpeed: 8,
+    playerX: 0,
+    playerY: 0,
+    playerLane: 2,
+    playerTargetX: 0,
+    tilt: 0,
+    shakeX: 0,
+    shakeY: 0,
+    shakeIntensity: 0,
+    hitFlash: 0,
+    obstacles: [],
+    pickups: [],
+    particles: [],
+    track: {
+      curve: 0,
+      targetCurve: 0,
+      curveTimer: 0,
+      segments: []
+    },
+    best: store.get("nd_best", 0),
+    runs: store.get("nd_runs", 0),
+    board: store.get("nd_board", [])
+  };
+
+  // ---------- Track generation ----------
+  function generateTrack() {
+    game.track.segments = [];
+    for (let i = 0; i < 200; i++) {
+      game.track.segments.push({
+        curve: 0,
+        hill: Math.sin(i * 0.05) * 0.3
+      });
     }
   }
-  // particles
-  for(let i=state.particles.length-1;i>=0;i--){
-    const q=state.particles[i];
-    q.x+=q.vx; q.y+=q.vy+move*0.3; q.life-=dt*2.2;
-    if(q.life<=0) state.particles.splice(i,1);
+
+  function updateTrack() {
+    game.track.curveTimer--;
+    if (game.track.curveTimer <= 0) {
+      game.track.targetCurve = (Math.random() - 0.5) * 0.015;
+      game.track.curveTimer = 120 + Math.random() * 180;
+    }
+    game.track.curve += (game.track.targetCurve - game.track.curve) * 0.02;
   }
-  if(state.shake>0) state.shake=Math.max(0,state.shake-dt*30);
 
-  // HUD
-  hudScore.textContent = Math.floor(state.score);
-  hudShards.textContent = state.shards;
-  hudBest.textContent = store.best;
-  boostFill.style.width = (state.boost*100)+'%';
-}
-
-function crash(){
-  state.running=false; state.over=true;
-  state.shake=16;
-  burst(state.player.x, state.player.y, '#ff2bd6', 30);
-  burst(state.player.x, state.player.y, '#ffb347', 20);
-  store.bumpRuns();
-  const sc = Math.floor(state.score);
-  const isBest = sc > store.best;
-  if(isBest) store.best = sc;
-  store.addBoard({ score:sc, shards:state.shards, date:Date.now() });
-  finalScore.textContent = sc;
-  newBestEl.classList.toggle('hidden', !isBest);
-  refreshStats(); renderBoard();
-  setTimeout(()=>{ overlayOver.classList.remove('hidden'); }, 500);
-}
-
-// ---- draw ----
-function drawRoad(){
-  // background gradient
-  const g = ctx.createLinearGradient(0,0,0,H);
-  g.addColorStop(0,'#12002b'); g.addColorStop(.5,'#1a0038'); g.addColorStop(1,'#05000f');
-  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
-
-  // horizon sun
-  const sunY = H*0.30;
-  const sg = ctx.createRadialGradient(W/2,sunY,10,W/2,sunY,140);
-  sg.addColorStop(0,'rgba(255,43,214,.9)'); sg.addColorStop(.6,'rgba(138,43,255,.35)'); sg.addColorStop(1,'transparent');
-  ctx.fillStyle=sg; ctx.beginPath(); ctx.arc(W/2,sunY,140,0,7); ctx.fill();
-  // sun stripes
-  ctx.save(); ctx.beginPath(); ctx.arc(W/2,sunY,90,0,7); ctx.clip();
-  ctx.fillStyle='rgba(10,0,24,.9)';
-  for(let i=0;i<6;i++){ ctx.fillRect(W/2-100, sunY+ i*14 - 10, 200, 5+i); }
-  ctx.restore();
-
-  // moving grid
-  ctx.strokeStyle='rgba(0,240,255,.22)'; ctx.lineWidth=1;
-  const horizon = H*0.34;
-  // horizontal lines (perspective spacing)
-  for(let i=0;i<14;i++){
-    const prog = ((i*60 + state.gridOffset) % (60*14)) / (60*14);
-    const y = horizon + Math.pow(prog,1.6)*(H-horizon);
-    ctx.globalAlpha = 0.15 + prog*0.5;
-    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
-  }
-  ctx.globalAlpha=1;
-  // vertical lane lines converging
-  const cx = W/2;
-  for(let i=0;i<=LANES;i++){
-    const topX = cx + (i-LANES/2)*22;
-    const botX = (W/LANES)*i;
-    ctx.strokeStyle = i===0||i===LANES ? 'rgba(255,43,214,.4)' : 'rgba(0,240,255,.25)';
-    ctx.beginPath(); ctx.moveTo(topX,horizon); ctx.lineTo(botX,H); ctx.stroke();
-  }
-}
-
-function drawPlayer(){
-  const p=state.player;
-  ctx.save();
-  ctx.translate(p.x,p.y); ctx.rotate(p.tilt*0.4);
-  // engine glow trail
-  const tg=ctx.createLinearGradient(0,20,0,70);
-  tg.addColorStop(0,'rgba(0,240,255,.8)'); tg.addColorStop(1,'transparent');
-  ctx.fillStyle=tg; ctx.beginPath();
-  ctx.moveTo(-14,26); ctx.lineTo(14,26); ctx.lineTo(6, 60+(state.boosting?26:0)); ctx.lineTo(-6,60+(state.boosting?26:0)); ctx.closePath(); ctx.fill();
-  // body
-  ctx.shadowColor='#00f0ff'; ctx.shadowBlur=18;
-  const bg=ctx.createLinearGradient(0,-p.h/2,0,p.h/2);
-  bg.addColorStop(0,'#1de5ff'); bg.addColorStop(.5,'#0a6d8a'); bg.addColorStop(1,'#062030');
-  ctx.fillStyle=bg;
-  roundRect(-p.w/2,-p.h/2,p.w,p.h,14); ctx.fill();
-  // cockpit
-  ctx.shadowBlur=0; ctx.fillStyle='rgba(255,43,214,.85)';
-  roundRect(-p.w/2+8,-p.h/2+12,p.w-16,22,8); ctx.fill();
-  // side lights
-  ctx.fillStyle='#ff2bd6'; ctx.fillRect(-p.w/2-3,-6,4,18); ctx.fillRect(p.w/2-1,-6,4,18);
-  ctx.restore();
-}
-
-function drawObstacle(o){
-  ctx.save(); ctx.translate(o.x,o.y);
-  ctx.shadowColor=`hsl(${o.hue} 100% 60%)`; ctx.shadowBlur=16;
-  const g=ctx.createLinearGradient(0,-o.h/2,0,o.h/2);
-  g.addColorStop(0,`hsl(${o.hue} 90% 55%)`); g.addColorStop(1,`hsl(${o.hue} 90% 25%)`);
-  ctx.fillStyle=g; roundRect(-o.w/2,-o.h/2,o.w,o.h,10); ctx.fill();
-  ctx.shadowBlur=0; ctx.fillStyle='rgba(0,0,0,.4)';
-  roundRect(-o.w/2+7,-o.h/2+10,o.w-14,o.h-20,6); ctx.fill();
-  ctx.restore();
-}
-
-function drawPickup(k){
-  ctx.save(); ctx.translate(k.x,k.y); ctx.rotate(k.spin);
-  ctx.shadowColor='#00f0ff'; ctx.shadowBlur=18;
-  ctx.fillStyle='#00f0ff';
-  ctx.beginPath();
-  for(let i=0;i<6;i++){ const a=i/6*Math.PI*2; const r=i%2?k.r:k.r*0.5;
-    ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r); }
-  ctx.closePath(); ctx.fill();
-  ctx.restore();
-}
-
-function roundRect(x,y,w,h,r){
-  ctx.beginPath();
-  ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
-  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
-}
-
-function render(){
-  ctx.save();
-  if(state.shake>0){ ctx.translate((Math.random()-.5)*state.shake,(Math.random()-.5)*state.shake); }
-  drawRoad();
-  state.pickups.forEach(drawPickup);
-  state.obstacles.forEach(drawObstacle);
-  if(!state.over) drawPlayer();
-  state.particles.forEach(q=>{ ctx.globalAlpha=Math.max(0,q.life); ctx.fillStyle=q.color;
-    ctx.fillRect(q.x-2,q.y-2,4,4); });
-  ctx.globalAlpha=1;
-  ctx.restore();
-}
-
-// ---- loop ----
-function loop(now){
-  if(!state.lastTime) state.lastTime=now;
-  let dt=(now-state.lastTime)/1000; state.lastTime=now;
-  if(dt>0.05) dt=0.05; // clamp
-  if(state.running && !state.paused) update(dt);
-  render();
-  requestAnimationFrame(loop);
-}
-
-// ---- controls / flow ----
-function start(){
-  reset();
-  overlayStart.classList.add('hidden');
-  overlayOver.classList.add('hidden');
-  overlayPause.classList.add('hidden');
-  state.running=true; state.paused=false; state.over=false;
-  state.lastTime=0;
-}
-function togglePause(){
-  if(!state.running) return;
-  state.paused=!state.paused;
-  overlayPause.classList.toggle('hidden', !state.paused);
-}
-
-document.getElementById('startBtn').addEventListener('click', start);
-document.getElementById('againBtn').addEventListener('click', start);
-document.getElementById('resumeBtn').addEventListener('click', togglePause);
-document.getElementById('playNowBtn').addEventListener('click', ()=>{
-  document.getElementById('play').scrollIntoView({behavior:'smooth'});
-  setTimeout(start, 400);
-});
-
-// ---- stats + leaderboard UI ----
-function refreshStats(){
-  statBest.textContent = store.best;
-  statRuns.textContent = store.runs;
-  hudBest.textContent = store.best;
-}
-function renderBoard(){
-  const list=document.getElementById('boardList');
-  const b=store.board;
-  if(!b.length){ list.innerHTML='<li class="empty">No runs yet — go set a record.</li>'; return; }
-  list.innerHTML = b.map(e=>{
-    const d=new Date(e.date);
-    const ds=d.toLocaleDateString(undefined,{month:'short',day:'numeric'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});
-    return `<li><span class="bs">${e.score}</span><span>${e.shards} shards</span><span class="bd">${ds}</span></li>`;
-  }).join('');
-}
-document.getElementById('clearBoard').addEventListener('click', ()=>{
-  localStorage.removeItem('nd_board'); renderBoard();
-});
-
-// ---- signup (demo) ----
-document.getElementById('signupForm').addEventListener('submit', e=>{
-  e.preventDefault();
-  const email=document.getElementById('email').value.trim();
-  const msg=document.getElementById('signupMsg');
-  if(!email){ return; }
-  msg.textContent='⚡ You\'re on the grid, '+email.split('@')[0]+'. We\'ll ping you at launch.';
-  e.target.reset();
-});
-
-// ---- starfield ----
-(function stars(){
-  const c=document.getElementById('stars'), x=c.getContext('2d');
-  let sw,sh,pts=[];
-  function size(){ sw=c.width=innerWidth; sh=c.height=innerHeight;
-    pts=Array.from({length:90},()=>({x:Math.random()*sw,y:Math.random()*sh,r:Math.random()*1.6+.3,s:Math.random()*.4+.1,tw:Math.random()})); }
-  size(); addEventListener('resize',size);
-  (function tick(){
-    x.clearRect(0,0,sw,sh);
-    pts.forEach(p=>{
-      p.y+=p.s; if(p.y>sh){p.y=0;p.x=Math.random()*sw;}
-      p.tw+=.05; const a=.4+Math.sin(p.tw)*.35;
-      x.fillStyle=`rgba(${p.r>1?'255,43,214':'0,240,255'},${a})`;
-      x.beginPath(); x.arc(p.x,p.y,p.r,0,7); x.fill();
+  // ---------- Obstacle spawning ----------
+  function spawnObstacle() {
+    const lane = Math.floor(Math.random() * 4);
+    const type = Math.random() < 0.3 ? "wide" : "normal";
+    const w = type === "wide" ? 80 : 50;
+    game.obstacles.push({
+      lane,
+      y: -100,
+      w,
+      h: 40,
+      type,
+      speed: 3 + Math.random() * 2
     });
-    requestAnimationFrame(tick);
-  })();
-})();
+  }
 
-// ---- init ----
-document.getElementById('year').textContent=new Date().getFullYear();
-refreshStats(); renderBoard();
-requestAnimationFrame(loop);
+  function spawnPickup() {
+    const lane = Math.floor(Math.random() * 4);
+    game.pickups.push({
+      lane,
+      y: -100,
+      collected: false
+    });
+  }
 
+  // ---------- Particle bursts ----------
+  function burstParticles(x, y, count, color) {
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count;
+      const speed = Math.random() * 4 + 2;
+      game.particles.push(
+        new Particle(
+          x,
+          y,
+          Math.cos(angle) * speed,
+          Math.sin(angle) * speed,
+          30 + Math.random() * 20,
+          color,
+          Math.random() * 3 + 2
+        )
+      );
+    }
+  }
+
+  // ---------- Input ----------
+  const keys = {};
+  let touchStartX = 0;
+  let touchActive = false;
+
+  window.addEventListener("keydown", (e) => {
+    keys[e.key] = true;
+    if (e.key === " " || e.key === "Spacebar") e.preventDefault();
+    if (e.key === "p" || e.key === "P" || e.key === "Escape") {
+      if (game.running && !game.over) togglePause();
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    keys[e.key] = false;
+  });
+
+  canvas.addEventListener("touchstart", (e) => {
+    touchStartX = e.touches[0].clientX;
+    touchActive = true;
+    e.preventDefault();
+  });
+
+  canvas.addEventListener("touchmove", (e) => {
+    if (!touchActive) return;
+    const dx = e.touches[0].clientX - touchStartX;
+    if (Math.abs(dx) > 30) {
+      if (dx > 0) game.playerLane = Math.min(3, game.playerLane + 1);
+      else game.playerLane = Math.max(0, game.playerLane - 1);
+      touchStartX = e.touches[0].clientX;
+    }
+    e.preventDefault();
+  });
+
+  canvas.addEventListener("touchend", () => {
+    touchActive = false;
+  });
+
+  // ---------- Game loop ----------
+  function resize() {
+    canvas.width = canvas.offsetWidth * window.devicePixelRatio;
+    canvas.height = canvas.offsetHeight * window.devicePixelRatio;
+    ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+  }
+
+  function reset() {
+    game.frame = 0;
+    game.score = 0;
+    game.shards = 0;
+    game.combo = 0;
+    game.comboTimer = 0;
+    game.boost = 0;
+    game.boosting = false;
+    game.boostTimer = 0;
+    game.speed = 0;
+    game.playerLane = 2;
+    game.playerTargetX = 0;
+    game.tilt = 0;
+    game.shakeX = 0;
+    game.shakeY = 0;
+    game.shakeIntensity = 0;
+    game.hitFlash = 0;
+    game.obstacles = [];
+    game.pickups = [];
+    game.particles = [];
+    game.track.curve = 0;
+    game.track.targetCurve = 0;
+    game.track.curveTimer = 0;
+    generateTrack();
+  }
+
+  function start() {
+    Audio.init();
+    Audio.resume();
+    Audio.startEngine();
+    game.running = true;
+    game.paused = false;
+    game.over = false;
+    reset();
+    overlayStart.classList.add("hidden");
+    overlayOver.classList.add("hidden");
+    overlayPause.classList.add("hidden");
+    hudScore.textContent = "0";
+    hudShards.textContent = "0";
+    comboDisplay.classList.remove("show");
+    updateHUD();
+    loop();
+  }
+
+  function togglePause() {
+    game.paused = !game.paused;
+    if (game.paused) {
+      overlayPause.classList.remove("hidden");
+      Audio.stopEngine();
+    } else {
+      overlayPause.classList.add("hidden");
+      Audio.startEngine();
+      loop();
+    }
+  }
+
+  function gameOver() {
+    game.running = false;
+    game.over = true;
+    Audio.stopEngine();
+    Audio.crash();
+
+    const isBest = game.score > game.best;
+    if (isBest) {
+      game.best = game.score;
+      store.set("nd_best", game.best);
+    }
+    game.runs++;
+    store.set("nd_runs", game.runs);
+
+    game.board.push({ score: game.score, shards: game.shards, date: Date.now() });
+    game.board.sort((a, b) => b.score - a.score);
+    game.board = game.board.slice(0, 8);
+    store.set("nd_board", game.board);
+
+    finalScore.textContent = game.score.toLocaleString();
+    newBest.classList.toggle("hidden", !isBest);
+    statBest.textContent = game.best.toLocaleString();
+    statRuns.textContent = game.runs;
+    overlayOver.classList.remove("hidden");
+    renderBoard();
+  }
+
+  function updateHUD() {
+    hudScore.textContent = Math.floor(game.score).toLocaleString();
+    hudBest.textContent = game.best.toLocaleString();
+    hudShards.textContent = game.shards;
+    boostFill.style.width = `${Math.min(100, game.boost)}%`;
+    speedDisplay.textContent = `${Math.floor(game.speed * 10)} km/h`;
+
+    if (game.combo > 1) {
+      comboDisplay.textContent = `${game.combo}x COMBO`;
+      comboDisplay.classList.add("show");
+    } else {
+      comboDisplay.classList.remove("show");
+    }
+  }
+
+  function renderBoard() {
+    boardList.innerHTML = "";
+    if (game.board.length === 0) {
+      boardList.innerHTML = '<div class="board-empty">No runs yet — go set a record!</div>';
+      return;
+    }
+    game.board.forEach((entry, i) => {
+      const div = document.createElement("div");
+      div.className = "board-entry";
+      div.innerHTML = `
+        <span class="board-rank">#${i + 1}</span>
+        <span class="board-score">${entry.score.toLocaleString()}</span>
+        <span class="board-shards">💎 ${entry.shards}</span>
+      `;
+      boardList.appendChild(div);
+    });
+  }
+
+  function loop() {
+    if (!game.running || game.paused) return;
+
+    game.frame++;
+
+    // Input
+    if (keys["ArrowLeft"] || keys["a"] || keys["A"]) {
+      game.playerLane = Math.max(0, game.playerLane - 0.15);
+    }
+    if (keys["ArrowRight"] || keys["d"] || keys["D"]) {
+      game.playerLane = Math.min(3, game.playerLane + 0.15);
+    }
+    if ((keys[" "] || keys["Spacebar"]) && game.boost > 20 && !game.boosting) {
+      game.boosting = true;
+      game.boostTimer = 60;
+      game.boost -= 20;
+      Audio.boost();
+      burstParticles(canvas.width / 2, canvas.height * 0.75, 20, "#00ffff");
+    }
+
+    // Speed
+    game.targetSpeed = 8 + Math.min(10, game.frame / 600);
+    if (game.boosting) {
+      game.targetSpeed *= 1.8;
+      game.boostTimer--;
+      if (game.boostTimer <= 0) game.boosting = false;
+    }
+    game.speed += (game.targetSpeed - game.speed) * 0.05;
+    Audio.updateEngine(game.speed);
+
+    // Track
+    updateTrack();
+
+    // Score
+    game.score += game.speed * 0.1;
+    if (game.comboTimer > 0) {
+      game.comboTimer--;
+      if (game.comboTimer === 0) game.combo = 0;
+    }
+
+    // Boost recharge
+    if (!game.boosting && game.boost < 100) {
+      game.boost += 0.3;
+    }
+
+    // Spawn
+    if (game.frame % 60 === 0) spawnObstacle();
+    if (game.frame % 90 === 0) spawnPickup();
+
+    // Player position
+    const laneWidth = canvas.width / 4;
+    game.playerTargetX = game.playerLane * laneWidth + laneWidth / 2;
+    game.playerX += (game.playerTargetX - game.playerX) * 0.2;
+    game.playerY = canvas.height * 0.75;
+    game.tilt += ((game.playerTargetX - game.playerX) * 0.01 - game.tilt) * 0.15;
+
+    // Obstacles
+    for (let i = game.obstacles.length - 1; i >= 0; i--) {
+      const obs = game.obstacles[i];
+      obs.y += game.speed;
+
+      // Collision
+      const obsX = obs.lane * laneWidth + laneWidth / 2;
+      const dx = Math.abs(game.playerX - obsX);
+      const dy = Math.abs(game.playerY - obs.y);
+      if (dx < 30 && dy < 30) {
+        gameOver();
+        burstParticles(game.playerX, game.playerY, 30, "#ff0055");
+        game.shakeIntensity = 15;
+        game.hitFlash = 10;
+        return;
+      }
+
+      // Near-miss detection
+      if (dy < 50 && dx < 60 && dx > 30 && !obs.nearMissed) {
+        obs.nearMissed = true;
+        game.combo++;
+        game.comboTimer = 120;
+        game.boost += 15;
+        game.score += 50 * game.combo;
+        Audio.combo(game.combo);
+      }
+
+      if (obs.y > canvas.height + 100) {
+        game.obstacles.splice(i, 1);
+      }
+    }
+
+    // Pickups
+    for (let i = game.pickups.length - 1; i >= 0; i--) {
+      const pick = game.pickups[i];
+      pick.y += game.speed;
+
+      if (!pick.collected) {
+        const pickX = pick.lane * laneWidth + laneWidth / 2;
+        const dx = Math.abs(game.playerX - pickX);
+        const dy = Math.abs(game.playerY - pick.y);
+        if (dx < 30 && dy < 30) {
+          pick.collected = true;
+          game.shards++;
+          game.score += 100;
+          game.boost += 10;
+          Audio.pickup();
+          burstParticles(pickX, pick.y, 15, "#00ffff");
+        }
+      }
+
+      if (pick.y > canvas.height + 100 || pick.collected) {
+        game.pickups.splice(i, 1);
+      }
+    }
+
+    // Particles
+    for (let i = game.particles.length - 1; i >= 0; i--) {
+      const p = game.particles[i];
+      p.update();
+      if (p.life <= 0) game.particles.splice(i, 1);
+    }
+
+    // Screen shake
+    if (game.shakeIntensity > 0) {
+      game.shakeX = (Math.random() - 0.5) * game.shakeIntensity;
+      game.shakeY = (Math.random() - 0.5) * game.shakeIntensity;
+      game.shakeIntensity *= 0.9;
+      if (game.shakeIntensity < 0.5) game.shakeIntensity = 0;
+    } else {
+      game.shakeX = 0;
+      game.shakeY = 0;
+    }
+
+    // Hit flash
+    if (game.hitFlash > 0) game.hitFlash--;
+
+    // Draw
+    draw();
+    updateHUD();
+
+    requestAnimationFrame(loop);
+  }
+
+  function draw() {
+    ctx.save();
+    ctx.translate(game.shakeX, game.shakeY);
+
+    // Background gradient
+    const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    grad.addColorStop(0, "#0a0e27");
+    grad.addColorStop(0.5, "#1a1f3a");
+    grad.addColorStop(1, "#2d1b3d");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Horizon sun
+    const sunY = canvas.height * 0.35;
+    const sunGrad = ctx.createRadialGradient(canvas.width / 2, sunY, 0, canvas.width / 2, sunY, 150);
+    sunGrad.addColorStop(0, "rgba(255, 100, 200, 0.8)");
+    sunGrad.addColorStop(0.5, "rgba(255, 50, 150, 0.4)");
+    sunGrad.addColorStop(1, "rgba(255, 50, 150, 0)");
+    ctx.fillStyle = sunGrad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Road
+    const roadTop = canvas.height * 0.4;
+    const roadBottom = canvas.height;
+    const roadGrad = ctx.createLinearGradient(0, roadTop, 0, roadBottom);
+    roadGrad.addColorStop(0, "#1a1a2e");
+    roadGrad.addColorStop(1, "#0f0f1e");
+    ctx.fillStyle = roadGrad;
+    ctx.fillRect(0, roadTop, canvas.width, roadBottom - roadTop);
+
+    // Grid lines (perspective)
+    ctx.strokeStyle = "rgba(0, 255, 255, 0.15)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 20; i++) {
+      const y = roadTop + (i / 20) * (roadBottom - roadTop);
+      const perspective = (y - roadTop) / (roadBottom - roadTop);
+      const offset = game.track.curve * perspective * 500;
+      ctx.beginPath();
+      ctx.moveTo(offset, y);
+      ctx.lineTo(canvas.width + offset, y);
+      ctx.stroke();
+    }
+
+    // Lane markers
+    const laneWidth = canvas.width / 4;
+    ctx.strokeStyle = "rgba(0, 255, 255, 0.3)";
+    ctx.lineWidth = 2;
+    for (let i = 1; i < 4; i++) {
+      const x = i * laneWidth;
+      ctx.beginPath();
+      ctx.moveTo(x, roadTop);
+      ctx.lineTo(x, roadBottom);
+      ctx.stroke();
+    }
+
+    // Obstacles
+    for (const obs of game.obstacles) {
+      const x = obs.lane * laneWidth + laneWidth / 2;
+      ctx.fillStyle = obs.type === "wide" ? "#ff0055" : "#ff3366";
+      ctx.shadowBlur = 15;
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.fillRect(x - obs.w / 2, obs.y - obs.h / 2, obs.w, obs.h);
+      ctx.shadowBlur = 0;
+    }
+
+    // Pickups
+    for (const pick of game.pickups) {
+      if (pick.collected) continue;
+      const x = pick.lane * laneWidth + laneWidth / 2;
+      ctx.fillStyle = "#00ffff";
+      ctx.shadowBlur = 20;
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.beginPath();
+      ctx.arc(x, pick.y, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // Particles
+    for (const p of game.particles) {
+      p.draw(ctx);
+    }
+
+    // Player ship
+    ctx.save();
+    ctx.translate(game.playerX, game.playerY);
+    ctx.rotate(game.tilt);
+
+    // Glow
+    ctx.shadowBlur = 25;
+    ctx.shadowColor = game.boosting ? "#00ffff" : "#ff00ff";
+
+    // Body
+    ctx.fillStyle = game.boosting ? "#00ffff" : "#ff00ff";
+    ctx.beginPath();
+    ctx.moveTo(0, -20);
+    ctx.lineTo(-15, 15);
+    ctx.lineTo(0, 10);
+    ctx.lineTo(15, 15);
+    ctx.closePath();
+    ctx.fill();
+
+    // Engine trail
+    if (game.boosting) {
+      ctx.fillStyle = "rgba(0, 255, 255, 0.6)";
+      ctx.beginPath();
+      ctx.moveTo(-8, 15);
+      ctx.lineTo(0, 35);
+      ctx.lineTo(8, 15);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.restore();
+
+    // Hit flash
+    if (game.hitFlash > 0) {
+      ctx.fillStyle = `rgba(255, 0, 85, ${game.hitFlash / 20})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    ctx.restore();
+  }
+
+  // ---------- Event listeners ----------
+  startBtn.addEventListener("click", start);
+  againBtn.addEventListener("click", start);
+  resumeBtn.addEventListener("click", togglePause);
+  playNowBtn.addEventListener("click", () => {
+    canvas.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(start, 500);
+  });
+
+  clearBoard.addEventListener("click", () => {
+    game.board = [];
+    store.set("nd_board", []);
+    renderBoard();
+  });
+
+  signupForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = emailInput.value.trim();
+    if (email) {
+      signupMsg.textContent = "✓ You're on the list!";
+      signupMsg.classList.add("success");
+      emailInput.value = "";
+      setTimeout(() => {
+        signupMsg.textContent = "";
+        signupMsg.classList.remove("success");
+      }, 3000);
+    }
+  });
+
+  // ---------- Init ----------
+  yearEl.textContent = new Date().getFullYear();
+  statBest.textContent = game.best.toLocaleString();
+  statRuns.textContent = game.runs;
+  renderBoard();
+  starfield.init();
+
+  function starLoop() {
+    starfield.draw();
+    requestAnimationFrame(starLoop);
+  }
+  starLoop();
+
+  resize();
+  window.addEventListener("resize", resize);
 })();
