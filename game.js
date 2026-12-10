@@ -345,9 +345,14 @@
   });
 
   // ---------- Game loop ----------
+  let logicalWidth = 480;
+  let logicalHeight = 720;
+
   function resize() {
-    canvas.width = canvas.offsetWidth * window.devicePixelRatio;
-    canvas.height = canvas.offsetHeight * window.devicePixelRatio;
+    logicalWidth = canvas.offsetWidth;
+    logicalHeight = canvas.offsetHeight;
+    canvas.width = logicalWidth * window.devicePixelRatio;
+    canvas.height = logicalHeight * window.devicePixelRatio;
     ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
   }
 
@@ -484,7 +489,7 @@
       game.boostTimer = 60;
       game.boost -= 20;
       Audio.boost();
-      burstParticles(canvas.width / 2, canvas.height * 0.75, 20, "#00ffff");
+      burstParticles(logicalWidth / 2, logicalHeight * 0.75, 20, "#00ffff");
     }
 
     // Speed
@@ -517,10 +522,10 @@
     if (game.frame % 90 === 0) spawnPickup();
 
     // Player position
-    const laneWidth = canvas.width / 4;
+    const laneWidth = logicalWidth / 4;
     game.playerTargetX = game.playerLane * laneWidth + laneWidth / 2;
     game.playerX += (game.playerTargetX - game.playerX) * 0.2;
-    game.playerY = canvas.height * 0.75;
+    game.playerY = logicalHeight * 0.75;
     game.tilt += ((game.playerTargetX - game.playerX) * 0.01 - game.tilt) * 0.15;
 
     // Obstacles
@@ -550,7 +555,7 @@
         Audio.combo(game.combo);
       }
 
-      if (obs.y > canvas.height + 100) {
+      if (obs.y > logicalHeight + 100) {
         game.obstacles.splice(i, 1);
       }
     }
@@ -574,7 +579,7 @@
         }
       }
 
-      if (pick.y > canvas.height + 100 || pick.collected) {
+      if (pick.y > logicalHeight + 100 || pick.collected) {
         game.pickups.splice(i, 1);
       }
     }
@@ -612,30 +617,30 @@
     ctx.translate(game.shakeX, game.shakeY);
 
     // Background gradient
-    const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    const grad = ctx.createLinearGradient(0, 0, 0, logicalHeight);
     grad.addColorStop(0, "#0a0e27");
     grad.addColorStop(0.5, "#1a1f3a");
     grad.addColorStop(1, "#2d1b3d");
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, logicalWidth, logicalHeight);
 
     // Horizon sun
-    const sunY = canvas.height * 0.35;
-    const sunGrad = ctx.createRadialGradient(canvas.width / 2, sunY, 0, canvas.width / 2, sunY, 150);
+    const sunY = logicalHeight * 0.35;
+    const sunGrad = ctx.createRadialGradient(logicalWidth / 2, sunY, 0, logicalWidth / 2, sunY, 150);
     sunGrad.addColorStop(0, "rgba(255, 100, 200, 0.8)");
     sunGrad.addColorStop(0.5, "rgba(255, 50, 150, 0.4)");
     sunGrad.addColorStop(1, "rgba(255, 50, 150, 0)");
     ctx.fillStyle = sunGrad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, logicalWidth, logicalHeight);
 
     // Road
-    const roadTop = canvas.height * 0.4;
-    const roadBottom = canvas.height;
+    const roadTop = logicalHeight * 0.4;
+    const roadBottom = logicalHeight;
     const roadGrad = ctx.createLinearGradient(0, roadTop, 0, roadBottom);
     roadGrad.addColorStop(0, "#1a1a2e");
     roadGrad.addColorStop(1, "#0f0f1e");
     ctx.fillStyle = roadGrad;
-    ctx.fillRect(0, roadTop, canvas.width, roadBottom - roadTop);
+    ctx.fillRect(0, roadTop, logicalWidth, roadBottom - roadTop);
 
     // Grid lines (perspective)
     ctx.strokeStyle = "rgba(0, 255, 255, 0.15)";
@@ -646,12 +651,12 @@
       const offset = game.track.curve * perspective * 500;
       ctx.beginPath();
       ctx.moveTo(offset, y);
-      ctx.lineTo(canvas.width + offset, y);
+      ctx.lineTo(logicalWidth + offset, y);
       ctx.stroke();
     }
 
     // Lane markers
-    const laneWidth = canvas.width / 4;
+    const laneWidth = logicalWidth / 4;
     ctx.strokeStyle = "rgba(0, 255, 255, 0.3)";
     ctx.lineWidth = 2;
     for (let i = 1; i < 4; i++) {
@@ -726,11 +731,39 @@
     // Hit flash
     if (game.hitFlash > 0) {
       ctx.fillStyle = `rgba(255, 0, 85, ${game.hitFlash / 20})`;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, logicalWidth, logicalHeight);
     }
 
     ctx.restore();
   }
+
+  // ---------- Touch controls ----------
+  document.querySelectorAll('[data-ctrl="left"]').forEach(btn => {
+    btn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      game.playerLane = Math.max(0, game.playerLane - 0.5);
+    });
+  });
+
+  document.querySelectorAll('[data-ctrl="right"]').forEach(btn => {
+    btn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      game.playerLane = Math.min(3, game.playerLane + 0.5);
+    });
+  });
+
+  document.querySelectorAll('[data-ctrl="boost"]').forEach(btn => {
+    btn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      if (game.boost > 20 && !game.boosting) {
+        game.boosting = true;
+        game.boostTimer = 60;
+        game.boost -= 20;
+        Audio.boost();
+        burstParticles(logicalWidth / 2, logicalHeight * 0.75, 20, "#00ffff");
+      }
+    });
+  });
 
   // ---------- Event listeners ----------
   startBtn.addEventListener("click", start);
